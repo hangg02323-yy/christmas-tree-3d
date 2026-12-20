@@ -429,27 +429,21 @@ async function refreshPhotos() {
 }
 
 async function initPhotos() {
-  const saved = loadSavedPhotos();
-  if (saved && saved.length) {
-    mediaItems = saved.map((src, i) => ({
-      type: 'image',
-      src,
-      caption: CAPTIONS[i % CAPTIONS.length],
-    }));
-    usingDefaultPhotos = false;
-  } else {
-    mediaItems = await makeDefaultItems();
-    usingDefaultPhotos = true;
+  // 以 GitHub 仓库里的相册照片为准；仓库里还没有照片时，才回退到本机之前上传的缓存
+  mediaItems = await makeDefaultItems();
+  usingDefaultPhotos = true;
+  if (isEmptyAlbum()) {
+    const saved = loadSavedPhotos();
+    if (saved && saved.length) {
+      mediaItems = saved.map((src, i) => ({
+        type: 'image',
+        src,
+        caption: CAPTIONS[i % CAPTIONS.length],
+      }));
+      usingDefaultPhotos = false;
+    }
   }
   await refreshPhotos();
-  if (usingDefaultPhotos && isEmptyAlbum()) {
-    const where = ALBUM_NAME ? `assets/friends/${ALBUM_NAME}/` : 'assets/jiayu/';
-    const label = ALBUM_NAME ? `相册「${ALBUM_NAME}」` : '默认相册';
-    setStatus(
-      `${label}还没有照片 · 把 1.jpg、2.jpg… 放进 ${where}，或点「＋ 上传照片/视频」`,
-      { lock: 8000 }
-    );
-  }
 }
 
 async function fileToPhotoDataURL(file) {
@@ -1306,6 +1300,7 @@ musicAudio.addEventListener('error', () => {
 
 // 刷新后恢复上次的网页内音乐来源（不自动播放，点播放器或再点一次「播放」即可）
 (function restoreSavedMusic() {
+  if (btnMusic && btnMusic.hidden) return;
   const saved = loadMusicSource();
   if (!saved) return;
   if (saved.type === 'netease' && /^\d+$/.test(saved.id || '')) {
