@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#05060f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <title>Merry Christmas · 星光圣诞树</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8E%84%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./css/style.css?v=16" />
+</head>
+<body>
+  <canvas id="scene" aria-label="3D 粒子圣诞树"></canvas>
+  <div class="vignette" aria-hidden="true"></div>
+  <canvas id="fireworks" aria-hidden="true"></canvas>
+
+  <div class="wechat-tip" id="wechatTip" hidden>
+    <span>微信内手势可能不可用 · 点右上角 ··· 选择「在浏览器中打开」体验更佳，触摸也能玩</span>
+    <button id="wechatTipClose" type="button" aria-label="关闭提示">✕</button>
+  </div>
+
+  <header class="hud-top">
+    <div class="brand">
+      <h1>Merry<br /><em>Christmas</em></h1>
+      <div class="wish has-text" id="wishLine" aria-label="2026年圣诞快乐">
+        <span id="wishText">2026年圣诞快乐</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="camera-box" id="cameraBox" hidden>
+    <video id="camera" playsinline muted autoplay></video>
+    <canvas id="cameraOverlay" width="160" height="120"></canvas>
+    <span class="camera-tag" id="cameraTag">手势识别中</span>
+  </div>
+
+  <aside class="guide" id="guide" aria-label="玩法">
+    <div class="guide-title">玩法</div>
+    <button class="guide-item" data-morph="0" id="guideGather" type="button">
+      <span class="ico" aria-hidden="true">✊</span>
+      <span class="txt"><b>聚成一棵树</b><small>握拳 · 或点击这里</small></span>
+    </button>
+    <button class="guide-item" data-morph="1" id="guideScatter" type="button">
+      <span class="ico" aria-hidden="true">🖐</span>
+      <span class="txt"><b>散成星河</b><small>张开手掌 · 收起照片</small></span>
+    </button>
+    <button class="guide-item" id="guideWall" type="button">
+      <span class="ico" aria-hidden="true">✌️</span>
+      <span class="txt"><b>照片墙</b><small>手指比 V · 或点击这里</small></span>
+    </button>
+    <div class="guide-item static">
+      <span class="ico" aria-hidden="true">🤏</span>
+      <span class="txt"><b>拿起照片</b><small>捏合拇指食指，松开收回</small></span>
+    </div>
+    <div class="guide-item static">
+      <span class="ico" aria-hidden="true">✋</span>
+      <span class="txt"><b>转动</b><small>移动手掌，或用手指拖动</small></span>
+    </div>
+    <div class="guide-foot">
+      <span>点击照片可放大</span>
+      <button id="btnResetPhotos" type="button">恢复默认照片</button>
+    </div>
+  </aside>
+
+  <div class="status" id="status" role="status" aria-live="polite">
+    <span class="pulse" aria-hidden="true"></span>
+    <span id="statusText">拖动画面转动 · 点击照片查看 · 点「开启手势」解放双手</span>
+  </div>
+
+  <footer class="toolbar">
+    <button id="btnGesture" class="primary" type="button">✋ 开启手势</button>
+    <button id="btnUpload" type="button">＋ 上传照片/视频</button>
+    <button id="btnAuto" class="on" type="button">↻ 自动转动</button>
+    <button id="btnMusic" type="button">♪ 音乐</button>
+    <button id="btnFireworks" type="button">🎆 烟花</button>
+    <button id="btnTheme" type="button">🎨 经典绿金</button>
+    <button id="btnSave" type="button">↓ 保存画面</button>
+    <button id="btnHide" type="button">👁 隐藏界面</button>
+    <input id="fileInput" type="file" accept="image/*,video/*" multiple hidden />
+  </footer>
+
+  <div class="hint-toast" id="hintToast" aria-live="polite">轻点屏幕显示按钮</div>
+
+  <div class="music-modal" id="musicModal" hidden>
+    <div class="music-panel">
+      <h2>♪ 选择音乐</h2>
+      <p class="music-note">想边看网页边听歌，在网页里播放最稳：切回网页或暂停客户端都不受影响。也可以只让音乐 App 在后台播放。</p>
+
+      <div class="music-section">
+        <div class="music-label">在网页里播放 · 网易云歌曲链接 / ID</div>
+        <div class="music-linkrow">
+          <input id="musicLinkInput" type="text" inputmode="url" placeholder="粘贴网易云歌曲分享链接或歌曲 ID" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" />
+          <button id="musicLinkPlay" type="button">▶ 播放</button>
+        </div>
+        <p class="music-tip">在网易云里点歌曲「分享 → 复制链接」粘贴到这里；非 VIP、无版权限制的歌曲可在网页内直接播放。QQ 音乐没有公开网页音频地址，暂不支持用链接在网页内播放。</p>
+      </div>
+
+      <div class="music-section">
+        <div class="music-label">在网页里播放 · 本机音频文件</div>
+        <button id="musicPick" class="music-pick" type="button">📁 从设备选择音频文件</button>
+        <input id="musicFileInput" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg" hidden />
+        <span class="music-track" id="musicTrack">还没选择音频</span>
+        <audio id="musicAudio" controls playsinline loop preload="metadata" hidden></audio>
+        <p class="music-tip">支持 MP3 / M4A / WAV 等格式，默认循环播放；播放和暂停都在页面里，不依赖客户端。本机文件刷新后需重新选择。</p>
+      </div>
+
+      <p class="music-msg" id="musicMsg" hidden></p>
+
+      <div class="music-divider"><span>或者只在音乐 App 里听</span></div>
+
+      <div class="music-section">
+        <div class="music-label">在音乐 App 里选歌（后台播放）</div>
+        <div class="music-apps">
+          <button id="musicNetEase" class="music-app" type="button">🎵 网易云音乐</button>
+          <button id="musicQQ" class="music-app" type="button">🎵 QQ 音乐</button>
+        </div>
+        <p class="music-tip" id="musicAppTip">手机会打开对应 App（没跳转就手动打开）；选好歌后切回本页面，音乐会继续播放。</p>
+        <div class="music-fallback" id="musicWebFallback" hidden>
+          <span>没装客户端？</span>
+          <a id="musicNetEaseWeb" href="https://music.163.com/" target="_blank" rel="noopener">网易云网页版</a>
+          <a id="musicQQWeb" href="https://y.qq.com/" target="_blank" rel="noopener">QQ 音乐网页版</a>
+        </div>
+      </div>
+
+      <div class="music-actions">
+        <button id="musicClose" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <button id="videoPlayBtn" class="video-play-btn" type="button" hidden>▶ 播放视频</button>
+
+  <div class="video-modal" id="videoModal" hidden>
+    <div class="video-panel">
+      <video id="videoPlayer" playsinline controls preload="metadata"></video>
+      <button id="videoClose" type="button">关闭</button>
+    </div>
+  </div>
+
+  <div class="shot-modal" id="shotModal" hidden>
+    <div class="shot-panel">
+      <img id="shotImage" alt="圣诞树画面" />
+      <p>长按图片可保存到相册</p>
+      <div class="shot-actions">
+        <a id="shotDownload" download="merry-christmas.png">下载图片</a>
+        <button id="shotClose" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js?v=22"></script>
+</body>
+</html>

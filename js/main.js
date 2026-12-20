@@ -1,0 +1,1407 @@
+// 页面交互主逻辑：照片、手势、触摸、音乐、保存画面
+import { TreeScene, THEMES } from './tree-scene.js?v=20';
+import { Fireworks } from './fireworks.js?v=15';
+
+const $ = (sel) => document.querySelector(sel);
+
+// 朋友相册：通过 ?album=friend1 加载 assets/friends/friend1/ 里的照片；
+// 不带参数时显示 JiaYu 默认相册。本地存储键按相册隔离，互不影响。
+const ALBUM_NAME = (() => {
+  try {
+    const v = new URLSearchParams(location.search).get('album') || '';
+    return /^[a-z0-9_-]{1,32}$/i.test(v) ? v : '';
+  } catch (err) {
+    return '';
+  }
+})();
+const KEY_SUFFIX = ALBUM_NAME ? `.${ALBUM_NAME}` : '';
+const FRIEND_ALBUM_BASE = './assets/friends/';
+const ALBUM_PHOTO_EXTS = ['jpg', 'jpeg', 'png', 'webp'];
+
+const canvas = $('#scene');
+const video = $('#camera');
+const overlay = $('#cameraOverlay');
+const cameraBox = $('#cameraBox');
+const statusEl = $('#status');
+const statusText = $('#statusText');
+const guideGather = $('#guideGather');
+const guideScatter = $('#guideScatter');
+const guideWall = $('#guideWall');
+const guideWallHint = guideWall.querySelector('small');
+const btnGesture = $('#btnGesture');
+const btnUpload = $('#btnUpload');
+const btnAuto = $('#btnAuto');
+const btnMusic = $('#btnMusic');
+const btnFireworks = $('#btnFireworks');
+const btnTheme = $('#btnTheme');
+const btnSave = $('#btnSave');
+const btnHide = $('#btnHide');
+const btnResetPhotos = $('#btnResetPhotos');
+const fileInput = $('#fileInput');
+const shotModal = $('#shotModal');
+const shotImage = $('#shotImage');
+const shotDownload = $('#shotDownload');
+const hintToast = $('#hintToast');
+const cameraTag = $('#cameraTag');
+const videoPlayBtn = $('#videoPlayBtn');
+const videoModal = $('#videoModal');
+const videoPlayer = $('#videoPlayer');
+const wishLine = $('#wishLine');
+const wishText = $('#wishText');
+
+const lowPower = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 1;
+const scene = new TreeScene(canvas, { lowPower });
+const fireworks = new Fireworks($('#fireworks'), { lowPower });
+const isWeChat = /MicroMessenger/i.test(navigator.userAgent);
+let hand = null; // MediaPipe 相关模块等到点「开启手势」时再按需加载
+let uiHidden = false;
+let hintTimer = 0;
+
+/* ------------------------------------------------------------------ */
+/* 隐藏 / 显示界面控件                                                 */
+/* ------------------------------------------------------------------ */
+function setUiHidden(hidden) {
+  uiHidden = !!hidden;
+  document.body.classList.toggle('ui-hidden', uiHidden);
+  clearTimeout(hintTimer);
+  if (uiHidden) {
+    hintToast.classList.add('show');
+    hintTimer = setTimeout(() => hintToast.classList.remove('show'), 2600);
+  } else {
+    hintToast.classList.remove('show');
+  }
+}
+
+btnHide.addEventListener('click', () => setUiHidden(true));
+
+/* ------------------------------------------------------------------ */
+/* 状态提示                                                            */
+/* ------------------------------------------------------------------ */
+let statusLockUntil = 0;
+
+function setStatus(text, { error = false, lock = 0 } = {}) {
+  statusText.textContent = text;
+  statusEl.classList.toggle('error', !!error);
+  if (lock) statusLockUntil = performance.now() + lock;
+}
+
+/* ------------------------------------------------------------------ */
+/* Merry Christmas 下方的固定祝福语                                      */
+/* ------------------------------------------------------------------ */
+const WISH_TEXT = '2026年圣诞快乐';
+
+function renderWish(animate = true) {
+  wishText.innerHTML = '';
+  if (!animate) {
+    wishText.textContent = WISH_TEXT;
+    return;
+  }
+  // 逐字淡入上浮
+  Array.from(WISH_TEXT).forEach((ch, i) => {
+    const span = document.createElement('span');
+    span.className = 'ch';
+    span.textContent = ch === ' ' ? ' ' : ch;
+    span.style.setProperty('--d', `${i * 55}ms`);
+    wishText.appendChild(span);
+  });
+  // 重新触发整体呼吸微光
+  wishLine.style.animation = 'none';
+  void wishLine.offsetWidth;
+  wishLine.style.animation = '';
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 默认占位照片（可被上传的照片替换）                                   */
+/* ------------------------------------------------------------------ */
+function mulberry32(a) {
+  return function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makePlaceholder(index) {
+  const S = 480;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  const rnd = mulberry32(index * 7919 + 13);
+  const skies = [
+    ['#16324f', '#0b132b', '#f6c37a'],
+    ['#2b2357', '#120f2e', '#ffd9a0'],
+    ['#1a3d46', '#0a1a22', '#fff1c9'],
+    ['#3b2748', '#160f26', '#ffcf93'],
+    ['#213a5a', '#0b1226', '#e8c9a0'],
+    ['#123c3a', '#081b1e', '#f3d79c'],
+  ];
+  const [c1, c2, accent] = skies[index % skies.length];
+
+  const bg = g.createLinearGradient(0, 0, 0, S);
+  bg.addColorStop(0, c1);
+  bg.addColorStop(1, c2);
+  g.fillStyle = bg;
+  g.fillRect(0, 0, S, S);
+
+  // 星星
+  for (let i = 0; i < 70; i++) {
+    g.globalAlpha = 0.25 + rnd() * 0.7;
+    g.fillStyle = rnd() > 0.8 ? accent : '#fff8ea';
+    g.beginPath();
+    g.arc(rnd() * S, rnd() * S * 0.66, rnd() * 1.8 + 0.4, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+
+  // 雪地
+  const hill = g.createLinearGradient(0, S * 0.72, 0, S);
+  hill.addColorStop(0, 'rgba(230,238,255,0.16)');
+  hill.addColorStop(1, 'rgba(230,238,255,0.05)');
+  g.fillStyle = hill;
+  g.beginPath();
+  g.moveTo(0, S * 0.8);
+  g.quadraticCurveTo(S * 0.3, S * 0.7, S * 0.58, S * 0.8);
+  g.quadraticCurveTo(S * 0.82, S * 0.88, S, S * 0.78);
+  g.lineTo(S, S);
+  g.lineTo(0, S);
+  g.closePath();
+  g.fill();
+
+  const motif = index % 6;
+  g.save();
+  g.translate(S / 2, S * 0.52);
+
+  if (motif === 0 || motif === 5) {
+    // 圣诞树
+    g.shadowColor = accent;
+    g.shadowBlur = 26;
+    g.fillStyle = accent;
+    g.beginPath();
+    g.arc(0, -118, 8, 0, Math.PI * 2);
+    g.fill();
+    g.shadowBlur = 0;
+    const layers = 4;
+    for (let k = 0; k < layers; k++) {
+      const w = 44 + k * 25;
+      const yTop = -100 + k * 44;
+      g.fillStyle = k % 2 ? '#1f8a63' : '#176f52';
+      g.beginPath();
+      g.moveTo(0, yTop - 48);
+      g.lineTo(w, yTop + 36);
+      g.lineTo(-w, yTop + 36);
+      g.closePath();
+      g.fill();
+    }
+    g.fillStyle = '#3a2a1c';
+    g.fillRect(-9, 76, 18, 30);
+    // 彩灯
+    const lights = ['#ffd98c', '#ff9d7a', '#b9f2ff', '#fff6d8'];
+    for (let k = 0; k < 16; k++) {
+      const t = k / 16;
+      const y = -70 + t * 140;
+      const spread = 22 + t * 78;
+      g.fillStyle = lights[k % lights.length];
+      g.beginPath();
+      g.arc((rnd() - 0.5) * 2 * spread, y, 3.4, 0, Math.PI * 2);
+      g.fill();
+    }
+  } else if (motif === 1) {
+    // 月亮 + 小屋
+    g.fillStyle = '#ffe8b0';
+    g.shadowColor = '#ffdf9c';
+    g.shadowBlur = 30;
+    g.beginPath();
+    g.arc(-52, -92, 34, 0, Math.PI * 2);
+    g.fill();
+    g.shadowBlur = 0;
+    g.fillStyle = '#241a2f';
+    g.beginPath();
+    g.moveTo(-22, 60);
+    g.lineTo(-22, 4);
+    g.lineTo(22, -24);
+    g.lineTo(66, 4);
+    g.lineTo(66, 60);
+    g.closePath();
+    g.fill();
+    g.fillStyle = '#ffcf7a';
+    g.fillRect(0, 16, 16, 18);
+    g.fillRect(36, 16, 16, 18);
+    g.fillStyle = '#e8eefc';
+    g.fillRect(28, 40, 14, 20);
+  } else if (motif === 2) {
+    // 雪人
+    g.fillStyle = '#f2f6ff';
+    g.beginPath();
+    g.arc(0, 44, 46, 0, Math.PI * 2);
+    g.arc(0, -16, 32, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#fff1d6';
+    g.beginPath();
+    g.arc(0, -76, 24, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#ff9d5c';
+    g.beginPath();
+    g.moveTo(0, -76);
+    g.lineTo(26, -68);
+    g.lineTo(0, -64);
+    g.closePath();
+    g.fill();
+    g.fillStyle = '#20233a';
+    g.beginPath();
+    g.arc(-8, -82, 3, 0, Math.PI * 2);
+    g.arc(8, -82, 3, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#d94f4f';
+    g.fillRect(-24, -52, 48, 9);
+    g.fillStyle = accent;
+    g.beginPath();
+    g.arc(0, 12, 4, 0, Math.PI * 2);
+    g.arc(0, 34, 4, 0, Math.PI * 2);
+    g.fill();
+  } else if (motif === 3) {
+    // 礼物盒
+    const boxes = [
+      [-70, 20, 64, 58, '#b8474c', '#ffd98c'],
+      [6, 30, 56, 48, '#2f6b7a', '#ffe6b0'],
+      [-30, -30, 52, 50, '#6b4a8c', '#ffd0a0'],
+    ];
+    for (const [x, y, w, h, col, ribbon] of boxes) {
+      g.fillStyle = col;
+      g.fillRect(x, y, w, h);
+      g.fillStyle = 'rgba(255,255,255,0.14)';
+      g.fillRect(x, y, w, 5);
+      g.fillStyle = ribbon;
+      g.fillRect(x + w / 2 - 5, y, 10, h);
+      g.fillRect(x, y + h / 2 - 4, w, 8);
+      g.beginPath();
+      g.arc(x + w / 2, y, 10, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = '#f8e6c8';
+    for (let k = 0; k < 18; k++) {
+      g.globalAlpha = 0.5 + rnd() * 0.5;
+      g.beginPath();
+      g.arc((rnd() - 0.5) * 300, -40 + rnd() * 160, 1.6, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.globalAlpha = 1;
+  } else if (motif === 4) {
+    // 爱心与光
+    g.shadowColor = accent;
+    g.shadowBlur = 42;
+    g.fillStyle = '#ffd2c2';
+    g.beginPath();
+    g.moveTo(0, 68);
+    g.bezierCurveTo(-112, -6, -60, -104, 0, -42);
+    g.bezierCurveTo(60, -104, 112, -6, 0, 68);
+    g.fill();
+    g.shadowBlur = 0;
+    g.strokeStyle = 'rgba(255,255,255,0.5)';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.arc(0, -20, 96, 0, Math.PI * 2);
+    g.stroke();
+  }
+  g.restore();
+
+  // 飘雪
+  for (let i = 0; i < 60; i++) {
+    g.globalAlpha = 0.25 + rnd() * 0.65;
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    g.arc(rnd() * S, rnd() * S, rnd() * 2.6 + 0.5, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+
+  return c.toDataURL('image/jpeg', 0.8);
+}
+
+/* ------------------------------------------------------------------ */
+/* 照片加载 / 上传                                                     */
+/* ------------------------------------------------------------------ */
+const STORAGE_KEY = 'ct3d.photos.v1' + KEY_SUFFIX;
+const MAX_PHOTOS = 10;
+const CAPTIONS = [
+  'Winter lights',
+  'Warm wishes',
+  'Snowy night',
+  'Little joys',
+  'December',
+  'Our memory',
+  'Stars & you',
+  'Home for Christmas',
+  'Snowfall',
+  'The best gift',
+];
+
+// 媒体项：{ type: 'image', src: dataURL } 或 { type: 'video', src: blobURL, cover: dataURL }
+// 只有图片会存进 localStorage，视频只保留在本次会话内存里
+let mediaItems = [];
+let usingDefaultPhotos = true;
+
+const loadImage = (src) =>
+  new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+
+function loadSavedPhotos() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if (Array.isArray(arr) && arr.length) return arr.filter((x) => typeof x === 'string').slice(0, MAX_PHOTOS);
+  } catch (err) {
+    /* ignore */
+  }
+  return null;
+}
+
+async function probeAlbumPhoto(base, index) {
+  for (const ext of ALBUM_PHOTO_EXTS) {
+    const src = `${base}/${index}.${ext}`;
+    try {
+      const res = await fetch(src, { method: 'HEAD' });
+      if (res.ok) return src;
+    } catch (err) {
+      /* ignore */
+    }
+  }
+  return '';
+}
+
+// 自动探测目录下的 1.jpg、2.jpg…（支持 jpg/jpeg/png/webp），没有照片时用占位图
+async function loadAlbumItems(base, max) {
+  const probes = await Promise.all(
+    Array.from({ length: max }, (_, i) => probeAlbumPhoto(base, i + 1))
+  );
+  const srcs = probes.filter(Boolean);
+  if (srcs.length) return srcs.map((src) => ({ type: 'image', src }));
+  return [{ type: 'image', src: `${FRIEND_ALBUM_BASE}placeholder.svg` }];
+}
+
+async function makeDefaultItems() {
+  if (ALBUM_NAME) return loadAlbumItems(`${FRIEND_ALBUM_BASE}${ALBUM_NAME}`, MAX_PHOTOS);
+  return loadAlbumItems('./assets/jiayu', 8);
+}
+
+function isEmptyAlbum() {
+  return mediaItems.length === 1 && mediaItems[0].src === `${FRIEND_ALBUM_BASE}placeholder.svg`;
+}
+
+function revokeVideoUrls(items) {
+  for (const it of items || []) {
+    if (it && it.type === 'video' && it.src && it.src.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(it.src);
+      } catch (err) {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function savePhotos() {
+  if (usingDefaultPhotos) return;
+  try {
+    const images = mediaItems.filter((it) => it.type === 'image').map((it) => it.src);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(images));
+  } catch (err) {
+    // 隐私模式或超出配额时忽略：照片仍保留在内存里
+  }
+}
+
+async function refreshPhotos() {
+  await scene.loadPhotos(
+    mediaItems.map((it, i) => ({
+      src: it.type === 'video' ? it.cover : it.src,
+      video: it.type === 'video',
+      videoSrc: it.type === 'video' ? it.src : '',
+      caption:
+        it.caption ||
+        (it.type === 'video' ? 'Video memory' : CAPTIONS[i % CAPTIONS.length]),
+    }))
+  );
+}
+
+async function initPhotos() {
+  const saved = loadSavedPhotos();
+  if (saved && saved.length) {
+    mediaItems = saved.map((src, i) => ({
+      type: 'image',
+      src,
+      caption: CAPTIONS[i % CAPTIONS.length],
+    }));
+    usingDefaultPhotos = false;
+  } else {
+    mediaItems = await makeDefaultItems();
+    usingDefaultPhotos = true;
+  }
+  await refreshPhotos();
+  if (usingDefaultPhotos && isEmptyAlbum()) {
+    const where = ALBUM_NAME ? `assets/friends/${ALBUM_NAME}/` : 'assets/jiayu/';
+    const label = ALBUM_NAME ? `相册「${ALBUM_NAME}」` : '默认相册';
+    setStatus(
+      `${label}还没有照片 · 把 1.jpg、2.jpg… 放进 ${where}，或点「＋ 上传照片/视频」`,
+      { lock: 8000 }
+    );
+  }
+}
+
+async function fileToPhotoDataURL(file) {
+  const dataURL = await new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(new Error('读取照片失败'));
+    fr.readAsDataURL(file);
+  });
+  const img = await loadImage(dataURL);
+  const max = 760;
+  const scale = Math.min(1, max / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  g.fillStyle = '#f5f0e6';
+  g.fillRect(0, 0, w, h);
+  g.drawImage(img, 0, 0, w, h);
+  return c.toDataURL('image/jpeg', 0.82);
+}
+
+// 视频：不动文件本身，只生成一个封面（给拍立得贴图用），返回 blobURL 供点击播放
+async function fileToVideoItem(file) {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.preload = 'auto';
+  video.muted = true;
+  video.playsInline = true;
+  video.src = url;
+  try {
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const ok = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      const fail = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('视频读取失败'));
+        }
+      };
+      video.addEventListener('loadedmetadata', ok, { once: true });
+      video.addEventListener('loadeddata', ok, { once: true });
+      video.addEventListener('canplay', ok, { once: true });
+      video.addEventListener('error', fail, { once: true });
+      setTimeout(() => {
+        if (!settled && video.readyState >= 1) {
+          settled = true;
+          resolve();
+        } else {
+          fail();
+        }
+      }, 8000);
+      video.load();
+    });
+
+    // 跳到靠前的位置再截帧，尽量避开开头的黑帧
+    const duration = video.duration && isFinite(video.duration) ? video.duration : 1;
+    const target = Math.min(0.15, duration * 0.05);
+    if (target > 0.005) {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (!done) {
+            done = true;
+            resolve();
+          }
+        };
+        video.addEventListener('seeked', finish, { once: true });
+        try {
+          video.currentTime = target;
+        } catch (err) {
+          finish();
+        }
+        setTimeout(finish, 1200);
+      });
+    }
+
+    // 部分移动端浏览器首帧就绪较慢，最多再等 2 秒
+    if (video.readyState < 2) {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (!done) {
+            done = true;
+            resolve();
+          }
+        };
+        video.addEventListener('loadeddata', finish, { once: true });
+        video.addEventListener('seeked', finish, { once: true });
+        setTimeout(finish, 2000);
+      });
+    }
+
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 360;
+    const maxSide = 480;
+    const scale = Math.min(1, maxSide / Math.max(vw, vh));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(vw * scale));
+    c.height = Math.max(1, Math.round(vh * scale));
+    let drew = false;
+    if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+      try {
+        c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+        drew = true;
+      } catch (err) {
+        /* 截帧失败时用占位封面 */
+      }
+    }
+    if (!drew) {
+      const g = c.getContext('2d');
+      const grad = g.createLinearGradient(0, 0, c.width, c.height);
+      grad.addColorStop(0, '#1b2248');
+      grad.addColorStop(1, '#0a0d1c');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, c.width, c.height);
+    }
+    const cover = c.toDataURL('image/jpeg', 0.82);
+    return { type: 'video', src: url, cover, caption: 'Video memory' };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  } finally {
+    video.removeAttribute('src');
+    try {
+      video.load();
+    } catch (err) {
+      /* ignore */
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 视频播放弹窗                                                        */
+/* ------------------------------------------------------------------ */
+function openVideoModal(src) {
+  if (!src) return;
+  videoPlayer.src = src;
+  videoPlayer.currentTime = 0;
+  videoPlayer.muted = false;
+  videoModal.hidden = false;
+  const p = videoPlayer.play();
+  if (p && p.catch) p.catch(() => {});
+}
+
+function closeVideoModal() {
+  try {
+    videoPlayer.pause();
+  } catch (err) {
+    /* ignore */
+  }
+  videoPlayer.removeAttribute('src');
+  try {
+    videoPlayer.load();
+  } catch (err) {
+    /* ignore */
+  }
+  videoModal.hidden = true;
+}
+
+videoPlayBtn.addEventListener('click', () => {
+  if (scene.selected && scene.selected.isVideo) openVideoModal(scene.selected.videoSrc);
+});
+$('#videoClose').addEventListener('click', closeVideoModal);
+videoModal.addEventListener('click', (e) => {
+  if (e.target === videoModal) closeVideoModal();
+});
+
+btnUpload.addEventListener('click', () => fileInput.click());
+
+fileInput.addEventListener('change', async () => {
+  const files = Array.from(fileInput.files || []).filter(
+    (f) => f.type.startsWith('image/') || f.type.startsWith('video/')
+  );
+  fileInput.value = '';
+  if (!files.length) return;
+  setStatus('正在处理照片/视频…', { lock: 4000 });
+  const newItems = [];
+  for (const file of files.slice(0, MAX_PHOTOS)) {
+    try {
+      if (file.type.startsWith('video/')) {
+        newItems.push(await fileToVideoItem(file));
+      } else {
+        const src = await fileToPhotoDataURL(file);
+        newItems.push({ type: 'image', src });
+      }
+    } catch (err) {
+      console.warn('skip media', err);
+    }
+  }
+  if (!newItems.length) {
+    setStatus('没有读取到有效的照片或视频', { error: true, lock: 3000 });
+    return;
+  }
+  const vidCount = newItems.filter((it) => it.type === 'video').length;
+  const imgCount = newItems.length - vidCount;
+  if (usingDefaultPhotos) {
+    revokeVideoUrls(mediaItems);
+    mediaItems = newItems;
+    usingDefaultPhotos = false;
+  } else {
+    const combined = [...mediaItems, ...newItems];
+    const dropped = combined.length > MAX_PHOTOS ? combined.slice(0, combined.length - MAX_PHOTOS) : [];
+    revokeVideoUrls(dropped);
+    mediaItems = combined.slice(-MAX_PHOTOS);
+  }
+  savePhotos();
+  await refreshPhotos();
+  const parts = [];
+  if (imgCount) parts.push(`${imgCount} 张照片`);
+  if (vidCount) parts.push(`${vidCount} 个视频`);
+  setStatus(
+    `已挂上 ${parts.join('、')} · 点一下放大，视频可播放${vidCount ? '（视频刷新后不保留）' : ''}`,
+    { lock: 3600 }
+  );
+});
+
+btnResetPhotos.addEventListener('click', async () => {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch (err) {
+    /* ignore */
+  }
+  revokeVideoUrls(mediaItems);
+  usingDefaultPhotos = true;
+  mediaItems = await makeDefaultItems();
+  await refreshPhotos();
+  setStatus('已恢复默认照片', { lock: 2500 });
+});
+
+/* ------------------------------------------------------------------ */
+/* 聚成一棵树 / 散成星河                                                */
+/* ------------------------------------------------------------------ */
+let activeMorph = -1;
+let activeWall = null;
+
+function updateMorphUI() {
+  const target = scene.wallMode ? -1 : scene.targetProgress;
+  if (target !== activeMorph) {
+    activeMorph = target;
+    guideGather.classList.toggle('active', target === 0);
+    guideScatter.classList.toggle('active', target === 1);
+  }
+  if (scene.wallMode !== activeWall) {
+    activeWall = scene.wallMode;
+    guideWall.classList.toggle('active', activeWall);
+    guideWall.setAttribute('aria-pressed', String(activeWall));
+    if (guideWallHint) {
+      guideWallHint.textContent = activeWall ? '再点一下或比 V 收起' : '手指比 V · 或点击这里';
+    }
+  }
+}
+
+for (const btn of [guideGather, guideScatter]) {
+  btn.addEventListener('click', () => {
+    scene.setMorph(Number(btn.dataset.morph));
+  });
+}
+
+guideWall.addEventListener('click', () => {
+  scene.setPhotoWall(!scene.wallMode);
+  setStatus(scene.wallMode ? '照片墙已展开 · 点照片放大' : '照片墙已收起', { lock: 1600 });
+});
+
+/* ------------------------------------------------------------------ */
+/* 拖动旋转 / 点击照片                                                  */
+/* ------------------------------------------------------------------ */
+let drag = null;
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (drag) return;
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, lastX: e.clientX, moved: 0 };
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch (err) {
+    /* ignore */
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dx = e.clientX - drag.lastX;
+  drag.lastX = e.clientX;
+  drag.moved += Math.abs(dx) + Math.abs(e.clientY - drag.y);
+  drag.y = e.clientY;
+  if (Math.abs(dx) > 0) scene.addRotation(dx * 0.0052);
+});
+
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const d = drag;
+  drag = null;
+  if (d.moved < 9) {
+    if (uiHidden) {
+      // 界面隐藏时，轻点屏幕先恢复所有按钮，不误触照片
+      setUiHidden(false);
+      return;
+    }
+    const idx = scene.pickAt(e.clientX, e.clientY, lowPower ? 58 : 66);
+    if (idx >= 0) {
+      const cur = scene.photos.indexOf(scene.selected);
+      if (cur === idx) {
+        const p = scene.photos[idx];
+        if (p && p.isVideo) openVideoModal(p.videoSrc);
+        else scene.clearSelection();
+      } else {
+        scene.selectIndex(idx);
+      }
+    } else if (scene.selected) {
+      scene.clearSelection();
+    }
+  }
+}
+
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', (e) => {
+  if (drag && e.pointerId === drag.id) drag = null;
+});
+
+/* ------------------------------------------------------------------ */
+/* 手势                                                                */
+/* ------------------------------------------------------------------ */
+let gestureOn = false;
+let prevGesture = 'none';
+let lastGestureUi = 0;
+let peaceArmed = true;   // 比耶手势需要稳定保持一小段时间才触发，避免抖动
+let peaceHoldTime = 0;
+let peaceGapTime = 0;
+
+function gestureErrorMessage(err) {
+  const name = err && err.name;
+  if (isWeChat) {
+    return '微信内置浏览器可能无法使用摄像头 · 点右上角 ··· 选择「在浏览器中打开」；触摸操作仍可用';
+  }
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return '摄像头权限被拒绝 · 请在浏览器地址栏或设置里允许摄像头后重试';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return '没有找到摄像头 · 可以用手指拖动和点击照片继续玩';
+  }
+  if (name === 'NotReadableError') {
+    return '摄像头被其他应用占用 · 关掉占用它的应用后重试';
+  }
+  if (!window.isSecureContext) {
+    return '当前页面不是 HTTPS，浏览器不允许调用摄像头 · 请用 https 链接打开';
+  }
+  return `手势启动失败：${(err && err.message) || '未知错误'} · 触摸操作仍可用`;
+}
+
+async function enableGesture() {
+  btnGesture.disabled = true;
+  btnGesture.textContent = '⏳ 正在准备…';
+  cameraBox.hidden = false;
+  try {
+    if (!hand) {
+      const { HandController } = await import('./gestures.js?v=15');
+      hand = new HandController({ video, overlay });
+      if (new URLSearchParams(location.search).has('debug')) window.__ctHand = hand;
+    }
+    await hand.start();
+    gestureOn = true;
+    prevGesture = 'none';
+    peaceArmed = true;
+    peaceHoldTime = 0;
+    peaceGapTime = 0;
+    btnGesture.textContent = '✋ 手势已开启';
+    btnGesture.classList.add('on');
+    setStatus('把手放进取景框 · 握拳聚树 / 张掌散开 / 捏合照 / 移动手掌转动', { lock: 2200 });
+  } catch (err) {
+    console.error(err);
+    if (hand) hand.stop();
+    cameraBox.hidden = true;
+    btnGesture.textContent = '✋ 开启手势';
+    btnGesture.classList.remove('on');
+    setStatus(gestureErrorMessage(err), { error: true, lock: 6000 });
+  } finally {
+    btnGesture.disabled = false;
+  }
+}
+
+function disableGesture() {
+  if (hand) hand.stop();
+  gestureOn = false;
+  prevGesture = 'none';
+  peaceArmed = true;
+  peaceHoldTime = 0;
+  peaceGapTime = 0;
+  cameraBox.hidden = true;
+  btnGesture.textContent = '✋ 开启手势';
+  btnGesture.classList.remove('on');
+  scene.clearSelection();
+  setStatus('手势已关闭 · 拖动画面转动，点击照片查看');
+}
+
+btnGesture.addEventListener('click', () => {
+  if (gestureOn) disableGesture();
+  else enableGesture();
+});
+
+function applyGesture(now, dt) {
+  if (!hand) return;
+  hand.update(now);
+  const state = hand.state;
+
+  // 掌心横向移动 → 旋转（原始画面 x 与镜像预览相反，取负号）
+  if (hand.present && state !== 'pinch' && state !== 'peace' && hand.prevPalmX !== null) {
+    const delta = -hand.deltaX;
+    if (Math.abs(delta) < 0.18) scene.addRotation(delta * 4.8);
+  }
+
+  // 捏合边缘触发：捏住拿起下一张，松开收回
+  if (state === 'pinch' && prevGesture !== 'pinch') scene.pickNext();
+  else if (state !== 'pinch' && prevGesture === 'pinch') scene.clearSelection();
+
+  // 比耶：连续保持约 0.3 秒才切换一次照片墙，避免识别抖动导致刚打开又关上
+  if (state === 'peace') {
+    peaceGapTime = 0;
+    if (peaceArmed) peaceHoldTime += dt;
+  } else {
+    peaceGapTime += dt;
+    if (peaceGapTime > 0.12) peaceHoldTime = 0;
+    if (!peaceArmed && peaceGapTime >= 0.35) peaceArmed = true;
+  }
+  if (peaceArmed && peaceHoldTime >= 0.3) {
+    peaceArmed = false;
+    peaceHoldTime = 0;
+    scene.setPhotoWall(!scene.wallMode);
+    setStatus(
+      scene.wallMode ? '✌️ 比耶 · 照片墙已打开（再比一次收起）' : '✌️ 比耶 · 照片墙已收起',
+      { lock: 1600 }
+    );
+  }
+
+  if (state === 'fist' && state !== prevGesture) {
+    scene.setMorph(0);
+  } else if (state === 'open' && state !== prevGesture) {
+    scene.setMorph(1);
+  }
+  prevGesture = state;
+
+  if (now - lastGestureUi > 140) {
+    lastGestureUi = now;
+    const gestureBadge = { fist: '✊ 握拳', open: '🖐 张开', pinch: '🤏 捏合', peace: '✌️ 比耶' };
+    if (cameraTag) {
+      cameraTag.textContent = hand.present ? gestureBadge[state] || '✋ 识别中' : '把手放进取景框';
+    }
+    if (now < statusLockUntil) return;
+    if (!hand.present) {
+      setStatus('把手放进取景框里，手心对着摄像头');
+    } else if (state === 'pinch') {
+      setStatus(scene.selected ? '🤏 已拿起照片 · 松开放回' : '握拳聚树或比 V 打开照片墙，再捏合查看');
+    } else if (state === 'fist') {
+      setStatus('✊ 握拳 · 聚成一棵树');
+    } else if (state === 'open') {
+      setStatus('🖐 张开手掌 · 散成星河');
+    } else if (state === 'peace') {
+      setStatus(scene.wallMode ? '✌️ 照片墙已打开 · 再比一次收起' : '✌️ 比耶 · 照片墙');
+    } else {
+      setStatus('✋ 移动手掌转动 · 握拳聚树 / 张掌散开 / 捏合照');
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 自动转动 / 音乐 / 保存                                               */
+/* ------------------------------------------------------------------ */
+btnAuto.addEventListener('click', () => {
+  scene.autoRotate = !scene.autoRotate;
+  btnAuto.classList.toggle('on', scene.autoRotate);
+  btnAuto.textContent = scene.autoRotate ? '↻ 自动转动' : '↻ 已暂停转动';
+});
+
+/* ------------------------------------------------------------------ */
+/* 主题切换                                                            */
+/* ------------------------------------------------------------------ */
+const THEME_ORDER = ['emerald', 'rose', 'ice'];
+const THEME_KEY = 'ct3d.theme.v1' + KEY_SUFFIX;
+
+function applyTheme(key, { save = true } = {}) {
+  if (!THEMES[key]) key = 'emerald';
+  scene.setTheme(key);
+  fireworks.setTheme(key);
+  for (const k of THEME_ORDER) document.body.classList.remove(THEMES[k].bodyClass);
+  document.body.classList.add(THEMES[key].bodyClass);
+  document.documentElement.style.setProperty('--gold', THEMES[key].css.gold);
+  document.documentElement.style.setProperty('--gold-strong', THEMES[key].css.goldStrong);
+  btnTheme.textContent = `🎨 ${THEMES[key].name}`;
+  if (save) {
+    try {
+      localStorage.setItem(THEME_KEY, key);
+    } catch (err) {
+      /* ignore */
+    }
+  }
+  return key;
+}
+
+function loadTheme() {
+  try {
+    return localStorage.getItem(THEME_KEY) || 'emerald';
+  } catch (err) {
+    return 'emerald';
+  }
+}
+
+btnTheme.addEventListener('click', () => {
+  const cur = scene.themeKey;
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
+  applyTheme(next);
+  setStatus(`已切换主题：${THEMES[next].name}`, { lock: 1600 });
+});
+
+/* ------------------------------------------------------------------ */
+/* 音乐：网页内播放（网易云链接 / 本机音频），或唤起音乐 App             */
+/* ------------------------------------------------------------------ */
+const musicModal = $('#musicModal');
+const musicAudio = $('#musicAudio');
+const musicTrack = $('#musicTrack');
+const musicFileInput = $('#musicFileInput');
+const musicAppTip = $('#musicAppTip');
+const musicWebFallback = $('#musicWebFallback');
+const musicLinkInput = $('#musicLinkInput');
+const musicMsg = $('#musicMsg');
+const MUSIC_KEY = 'ct3d.music.v1' + KEY_SUFFIX;
+const isIOS =
+  /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/i.test(navigator.userAgent);
+const isMobileDevice = isIOS || isAndroid;
+let musicPanelOpen = false;
+let musicUrl = '';
+let musicName = '';
+let musicKind = ''; // 'local' | 'netease' | 'direct'
+
+if (musicAppTip) {
+  musicAppTip.textContent = isMobileDevice
+    ? '手机会打开对应 App（没跳转就手动打开）；选好歌后切回本页面，音乐会继续播放。'
+    : '电脑会尝试调用已安装的桌面客户端；没安装或没反应的话，用下面的网页版。选好歌后切回本页面继续播放。';
+}
+if (musicWebFallback) musicWebFallback.hidden = isMobileDevice;
+
+function syncMusicButton() {
+  const playing = !musicAudio.paused && !musicAudio.ended && !!musicAudio.src;
+  btnMusic.classList.toggle('on', musicPanelOpen || playing);
+}
+
+function setMusicMsg(text, { error = false } = {}) {
+  if (!musicMsg) return;
+  if (!text) {
+    musicMsg.hidden = true;
+    musicMsg.textContent = '';
+    musicMsg.classList.remove('error');
+    return;
+  }
+  musicMsg.hidden = false;
+  musicMsg.textContent = text;
+  musicMsg.classList.toggle('error', !!error);
+}
+
+function saveMusicSource(entry) {
+  try {
+    localStorage.setItem(MUSIC_KEY, JSON.stringify(entry));
+  } catch (err) {
+    /* ignore */
+  }
+}
+
+function loadMusicSource() {
+  try {
+    const v = JSON.parse(localStorage.getItem(MUSIC_KEY) || 'null');
+    if (v && (v.type === 'netease' || v.type === 'direct')) return v;
+  } catch (err) {
+    /* ignore */
+  }
+  return null;
+}
+
+function clearMusicSource() {
+  try {
+    localStorage.removeItem(MUSIC_KEY);
+  } catch (err) {
+    /* ignore */
+  }
+}
+
+function releaseLocalUrl() {
+  if (musicUrl) {
+    URL.revokeObjectURL(musicUrl);
+    musicUrl = '';
+  }
+}
+
+function openMusicPanel() {
+  musicModal.hidden = false;
+  musicPanelOpen = true;
+  syncMusicButton();
+  setStatus('音乐面板：在网页里播放，或打开音乐 App 后台播放', { lock: 1800 });
+}
+
+function closeMusicPanel() {
+  musicModal.hidden = true;
+  musicPanelOpen = false;
+  syncMusicButton();
+}
+
+btnMusic.addEventListener('click', openMusicPanel);
+$('#musicClose').addEventListener('click', closeMusicPanel);
+musicModal.addEventListener('click', (e) => {
+  if (e.target === musicModal) closeMusicPanel();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !musicModal.hidden) closeMusicPanel();
+});
+
+function openMusicApp(kind) {
+  const apps = {
+    netease: { name: '网易云音乐', scheme: 'orpheus://' },
+    qq: { name: 'QQ 音乐', scheme: 'qqmusic://' },
+  };
+  const app = apps[kind];
+  if (!app) return;
+  musicAudio.pause();
+  if (isWeChat) {
+    setStatus('微信内无法直接打开音乐 App · 请点右上角 ··· 选择「在浏览器中打开」', {
+      error: true,
+      lock: 5000,
+    });
+    return;
+  }
+  // 在用户点击里用临时链接唤起客户端（手机 App 或电脑桌面客户端）；
+  // 浏览器无法检测是否安装，没安装/没反应时页面停留，可手动打开或用网页版
+  try {
+    const a = document.createElement('a');
+    a.href = app.scheme;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (err) {
+    /* ignore */
+  }
+  if (isMobileDevice) {
+    closeMusicPanel();
+    setStatus(`正在打开${app.name}…选好歌后切回本页即可`, { lock: 4500 });
+  } else {
+    closeMusicPanel();
+    setStatus(`正在打开${app.name}客户端…没反应就用面板里的网页版`, { lock: 4500 });
+  }
+}
+
+$('#musicNetEase').addEventListener('click', () => openMusicApp('netease'));
+$('#musicQQ').addEventListener('click', () => openMusicApp('qq'));
+
+function beginAudio(src, { kind, name, persistEntry = null, autoplay = true } = {}) {
+  try {
+    musicAudio.pause();
+  } catch (err) {
+    /* ignore */
+  }
+  if (kind !== 'local') releaseLocalUrl();
+  musicKind = kind;
+  musicName = name || '音乐';
+  musicTrack.textContent = musicName;
+  musicTrack.classList.add('has-track');
+  musicAudio.hidden = false;
+  musicAudio.loop = true;
+  musicAudio.src = src;
+  musicAudio.load();
+  if (persistEntry) saveMusicSource(persistEntry);
+  else if (kind === 'local') clearMusicSource();
+  setMusicMsg('');
+  if (autoplay) {
+    const p = musicAudio.play();
+    if (p && p.catch) {
+      p.catch(() => {
+        if (!musicKind) return; // 已经触发 error 事件，由错误提示接管
+        setMusicMsg('已加载音乐，点播放器上的播放键开始播放');
+        setStatus('已加载音乐，点播放器上的播放键开始播放', { lock: 2600 });
+      });
+    }
+  }
+}
+
+function remoteSrc(entry) {
+  return entry.type === 'netease'
+    ? `https://music.163.com/song/media/outer/url?id=${encodeURIComponent(entry.id)}.mp3`
+    : entry.url;
+}
+
+function remoteTitle(entry) {
+  if (entry.title) return entry.title;
+  return entry.type === 'netease' ? `网易云歌曲 #${entry.id}` : '网络音频';
+}
+
+function playRemote(entry, { autoplay = true, persist = true, silent = false } = {}) {
+  const name = remoteTitle(entry);
+  beginAudio(remoteSrc(entry), {
+    kind: entry.type,
+    name,
+    persistEntry: persist ? entry : null,
+    autoplay,
+  });
+  if (!silent) {
+    const tip = `正在网页里播放${entry.type === 'netease' ? '网易云歌曲' : '网络音频'}；如果没声音，点播放器上的播放键。`;
+    setMusicMsg(tip);
+    setStatus(`正在网页内播放：${name}`, { lock: 2400 });
+  }
+}
+
+function parseMusicInput(raw) {
+  const text = (raw || '').trim();
+  if (!text) return { type: 'empty' };
+  if (/^\d{5,}$/.test(text)) return { type: 'netease', id: text };
+  const urlMatch = text.match(/https?:\/\/[^\s"'<>]+/i);
+  const urlStr = urlMatch ? urlMatch[0] : text;
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(urlStr) ? urlStr : `https://${urlStr}`);
+  } catch (err) {
+    return { type: 'invalid' };
+  }
+  const host = url.hostname.toLowerCase();
+  if (host.endsWith('163cn.tv')) return { type: 'netease-short' };
+  if (host.endsWith('music.163.com')) {
+    const hashQuery = url.hash.includes('?') ? new URLSearchParams(url.hash.split('?')[1]) : null;
+    const id =
+      url.searchParams.get('id') ||
+      (hashQuery && hashQuery.get('id')) ||
+      (url.pathname.match(/\/song\/(\d+)/) || [])[1];
+    if (id && /^\d+$/.test(id)) return { type: 'netease', id };
+    return { type: 'netease-noid' };
+  }
+  if (host === 'qq.com' || host.endsWith('.qq.com')) return { type: 'qq' };
+  if (/\.(mp3|m4a|aac|wav|flac|ogg|opus)(?:$|[?#])/i.test(urlStr)) {
+    return { type: 'direct', url: urlStr };
+  }
+  return { type: 'invalid' };
+}
+
+function submitMusicLink() {
+  const raw = (musicLinkInput && musicLinkInput.value) || '';
+  const parsed = parseMusicInput(raw);
+  if (parsed.type === 'empty') {
+    setMusicMsg('请先粘贴网易云歌曲分享链接或歌曲 ID', { error: true });
+    return;
+  }
+  if (parsed.type === 'netease') {
+    const titleMatch = raw.match(/《([^》]{1,40})》/);
+    playRemote({
+      type: 'netease',
+      id: parsed.id,
+      title: titleMatch ? titleMatch[1].trim() : '',
+    });
+    return;
+  }
+  if (parsed.type === 'direct') {
+    playRemote({ type: 'direct', url: parsed.url });
+    return;
+  }
+  if (parsed.type === 'qq') {
+    setMusicMsg(
+      'QQ 音乐没有公开的网页音频地址，无法直接在网页里播放；可以选本机音频文件，或点下面的「QQ 音乐」用客户端播放。',
+      { error: true }
+    );
+    return;
+  }
+  if (parsed.type === 'netease-short') {
+    setMusicMsg('这是网易云短链接，请先在浏览器打开后复制完整歌曲链接（或直接填歌曲 ID）', {
+      error: true,
+    });
+    return;
+  }
+  if (parsed.type === 'netease-noid') {
+    setMusicMsg('这个网易云链接里没有歌曲 ID，请在歌曲页面点「分享 → 复制链接」再粘贴', {
+      error: true,
+    });
+    return;
+  }
+  setMusicMsg('没认出这个链接：请粘贴网易云歌曲分享链接、歌曲 ID 或音频直链', { error: true });
+}
+
+if (musicLinkInput) {
+  musicLinkInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      submitMusicLink();
+    }
+  });
+}
+$('#musicLinkPlay').addEventListener('click', submitMusicLink);
+
+$('#musicPick').addEventListener('click', () => musicFileInput.click());
+
+musicFileInput.addEventListener('change', () => {
+  const file = (musicFileInput.files || [])[0];
+  musicFileInput.value = '';
+  if (!file) return;
+  if (
+    !file.type.startsWith('audio/') &&
+    !/\.(mp3|m4a|aac|wav|flac|ogg|opus)$/i.test(file.name)
+  ) {
+    setStatus('请选择音频文件（MP3 / M4A / WAV 等）', { error: true, lock: 3000 });
+    setMusicMsg('请选择音频文件（MP3 / M4A / WAV 等）', { error: true });
+    return;
+  }
+  releaseLocalUrl();
+  musicUrl = URL.createObjectURL(file);
+  const name = file.name.replace(/\.[^.]+$/, '') || '本机音乐';
+  beginAudio(musicUrl, { kind: 'local', name });
+  setStatus(`已选择本机音乐：${musicName}`, { lock: 2400 });
+});
+
+musicAudio.addEventListener('play', () => {
+  syncMusicButton();
+  if (musicName) setStatus(`正在网页内播放：${musicName}`, { lock: 1800 });
+});
+musicAudio.addEventListener('pause', syncMusicButton);
+musicAudio.addEventListener('ended', syncMusicButton);
+musicAudio.addEventListener('error', () => {
+  if (!musicAudio.src) return;
+  const remote = musicKind === 'netease' || musicKind === 'direct';
+  const text = remote
+    ? '这首歌无法在网页里播放（可能是 VIP、版权受限或链接失效）；可以换一首，或改用本机音频文件。'
+    : '这个音频无法在浏览器里播放，请换成 MP3 / M4A / WAV 文件。';
+  setStatus(text, { error: true, lock: 5500 });
+  setMusicMsg(text, { error: true });
+  if (remote) {
+    clearMusicSource();
+    musicTrack.textContent = `${musicName} · 无法播放`;
+    musicTrack.classList.remove('has-track');
+  }
+  try {
+    musicAudio.pause();
+  } catch (err) {
+    /* ignore */
+  }
+  musicAudio.hidden = true;
+  musicAudio.removeAttribute('src');
+  try {
+    musicAudio.load();
+  } catch (err) {
+    /* ignore */
+  }
+  musicKind = '';
+  syncMusicButton();
+});
+
+// 刷新后恢复上次的网页内音乐来源（不自动播放，点播放器或再点一次「播放」即可）
+(function restoreSavedMusic() {
+  const saved = loadMusicSource();
+  if (!saved) return;
+  if (saved.type === 'netease' && /^\d+$/.test(saved.id || '')) {
+    if (musicLinkInput) musicLinkInput.value = `https://music.163.com/song?id=${saved.id}`;
+  } else if (saved.type === 'direct' && saved.url) {
+    if (musicLinkInput) musicLinkInput.value = saved.url;
+  } else {
+    return;
+  }
+  playRemote(saved, { autoplay: false, persist: false, silent: true });
+})();
+
+/* ------------------------------------------------------------------ */
+/* 全屏烟花                                                            */
+/* ------------------------------------------------------------------ */
+btnFireworks.addEventListener('click', () => {
+  if (fireworks.running) {
+    fireworks.stop();
+    btnFireworks.classList.remove('on');
+    btnFireworks.textContent = '🎆 烟花';
+    setStatus('烟花已关闭', { lock: 1600 });
+  } else {
+    fireworks.start();
+    btnFireworks.classList.add('on');
+    btnFireworks.textContent = '🎆 关闭';
+    setStatus('🎆 烟花开始 · 再点一次关闭', { lock: 1800 });
+  }
+});
+
+btnSave.addEventListener('click', () => {
+  try {
+    setStatus('正在生成画面…', { lock: 1200 });
+    const url = scene.exportPNG('Merry Christmas', WISH_TEXT);
+    shotImage.src = url;
+    shotDownload.href = url;
+    shotModal.hidden = false;
+  } catch (err) {
+    console.error(err);
+    setStatus('保存失败：' + err.message, { error: true, lock: 3000 });
+  }
+});
+
+$('#shotClose').addEventListener('click', () => {
+  shotModal.hidden = true;
+});
+shotModal.addEventListener('click', (e) => {
+  if (e.target === shotModal) shotModal.hidden = true;
+});
+
+/* ------------------------------------------------------------------ */
+/* 主循环                                                              */
+/* ------------------------------------------------------------------ */
+let lastFrame = performance.now();
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000)) || 0;
+  lastFrame = now;
+
+  if (gestureOn) applyGesture(now, dt);
+
+  scene.update(dt);
+  updateMorphUI();
+  updateVideoButton();
+}
+
+let videoBtnVisible = false;
+
+function updateVideoButton() {
+  const show = !!(scene.selected && scene.selected.isVideo && !uiHidden && videoModal.hidden);
+  if (show === videoBtnVisible) return;
+  videoBtnVisible = show;
+  videoPlayBtn.hidden = !show;
+}
+
+/* ------------------------------------------------------------------ */
+/* 启动                                                                */
+/* ------------------------------------------------------------------ */
+if (new URLSearchParams(location.search).has('debug')) window.__ctScene = scene;
+if (new URLSearchParams(location.search).has('debug')) window.__ctFireworks = fireworks;
+
+applyTheme(loadTheme(), { save: false });
+renderWish(true);
+if (isWeChat) {
+  $('#wechatTip').hidden = false;
+  document.body.classList.add('has-wechat-tip');
+  $('#wechatTipClose').addEventListener('click', () => {
+    $('#wechatTip').hidden = true;
+    document.body.classList.remove('has-wechat-tip');
+  });
+}
+initPhotos().catch((err) => console.error('photo init failed', err));
+requestAnimationFrame(frame);
+
+// WebGL 上下文丢失时给出提示
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  setStatus('图形渲染被系统暂停 · 刷新页面即可恢复', { error: true });
+});

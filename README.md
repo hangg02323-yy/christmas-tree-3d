@@ -1,0 +1,134 @@
+# 🎄 星光圣诞树 · 3D 粒子照片树
+
+一个可以直接在 iPad / 电脑浏览器打开的手势交互 3D 粒子圣诞树：
+几万颗粒子聚成一棵会发光的圣诞树，散开成星河；上传自己的照片挂到树上；
+打开摄像头后，可以用手势聚树、散星河、拿照片、转动圣诞树。
+
+视频同款风格：`Merry Christmas`、聚成一棵树 / 散成星河 / 照片墙 / 拿起照片 / 转动。
+
+## 功能
+
+- **3D 粒子圣诞树**：Three.js + 自定义着色器，约 1.3 万（平板）/ 2.6 万（电脑）粒子，螺旋树形 ↔ 三臂星河实时插值
+- **固定祝福语**：Merry Christmas 下方显示固定一句「2026年圣诞快乐」（宋体 + 金色柔光，逐字淡入上浮 + 呼吸微光），不可编辑，导出 PNG 时也会带上
+- **照片/视频挂树**：上传本地照片或视频（最多 10 个媒体项）。照片自动压缩并保存在本机浏览器；视频取第一帧做封面、中间带播放标记，点一下放大后点「▶ 播放视频」弹出带进度条和声音的播放器。视频只保留在本次会话内存里，刷新后需要重新上传
+- **摄像头手势**（MediaPipe HandLandmarker，本地推理，画面不上传）：
+  - ✊ 握拳 → 聚成一棵树
+  - 🖐 张开手掌 → 散成星河
+  - ✌️ 比耶或点击「照片墙」展开或收起网格。聚树时照片回到树上，散成星河时照片淡出。
+  - 🤏 拇指食指捏合 → 依次拿起照片，松开收回
+  - ✋ 左右移动手掌 → 转动圣诞树
+- **触摸 / 鼠标兜底**：单指拖动旋转、点击照片放大、点右侧面板切换聚树 / 散开，不开启摄像头也能玩
+- **主题切换**：经典绿金 / 粉白浪漫 / 冰蓝雪夜 3 套配色主题（粒子、树顶星、柔光、背景、界面强调色一起换），选择记在本机浏览器
+- **音乐选择**：点工具栏「♪ 音乐」打开音乐面板，不再内置合成旋律。想边看网页边听歌，可在网页内播放，暂停客户端或切回网页都不受影响：（1）粘贴**网易云歌曲分享链接 / 歌曲 ID**，页面用网易云公开外链音频播放（非 VIP、无版权限制歌曲可用，VIP/版权受限会提示失败）；也支持音频文件直链；（2）从设备选择本机音频文件（MP3 / M4A / WAV 等），原生播放器 + 默认循环。QQ 音乐没有公开网页音频地址，暂不支持链接网页内播放；面板仍可一键唤起 **网易云音乐 / QQ 音乐** 客户端（手机/iPad 用 `orpheus://`、`qqmusic://`；电脑尝试唤起桌面客户端，没装可用网页版入口）在后台播放。受浏览器沙盒和版权保护限制，网页不能读取客户端曲库或抓取客户端正在播放的音频
+- **全屏烟花**：点工具栏「🎆 烟花」在整个屏幕上绽放多轮彩色烟花（手机 / iPad / 电脑自适应，随配色主题变化），再点一次关闭；烟花覆盖层不挡触摸，隐藏界面后仍可继续放烟花
+- **保存画面**：导出带背景和标题的 PNG，iPad 上长按图片即可存进相册
+- **微信内提示**：检测到微信内置浏览器时在顶部提示「在浏览器中打开」，触摸操作完整可用
+- **按需加载**：MediaPipe 手势模块（约 16.5MB 的 wasm + 模型）只在点「开启手势」时才加载；首屏只加载 Three.js 和页面代码（不到 1MB），没用摄像头需求的访客不会下载模型
+- **隐藏界面**：点工具栏「👁 隐藏界面」会隐藏所有按钮和操作面板（包括它自己），画面只留场景和标题；轻点屏幕任意位置即可恢复全部按钮
+
+## 文件结构
+
+```
+christmas-tree-3d/
+├── index.html                  页面与 UI
+├── css/style.css               样式（含 iPad 竖屏 / 横屏适配）
+├── js/main.js                  交互主逻辑（照片、手势、音乐、导出）
+├── js/tree-scene.js            Three.js 粒子树 / 星河 / 下雪 / 照片场景
+├── js/gestures.js              摄像头 + MediaPipe 手势识别
+├── js/fireworks.js             全屏烟花动画覆盖层（2D Canvas）
+├── vendor/
+│   ├── three.module.min.js     Three.js r160
+│   └── mediapipe/              MediaPipe tasks-vision 0.10.14 + wasm
+├── assets/hand_landmarker.task 手部关键点模型（7.5MB）
+├── .nojekyll                   GitHub Pages 关闭 Jekyll 处理
+└── README.md
+```
+
+所有依赖（Three.js、MediaPipe wasm、手部模型）都放在仓库里，**不依赖外部 CDN**，国内网络也能正常加载。
+
+## 部署到 GitHub Pages（iPad 用这个）
+
+> 摄像头只在 `https://` 或 `localhost` 下可用。GitHub Pages 免费提供 HTTPS，最适合平板使用。
+
+### 1. 在 GitHub 新建仓库
+
+打开 [github.com/new](https://github.com/new)，仓库名例如 `christmas-tree`，选择 **Public**，不要勾选 README / .gitignore，点 Create repository。
+
+### 2. 把整个文件夹推上去
+
+在存放本项目的电脑上执行（把 `<你的用户名>` 换成你的 GitHub 用户名）：
+
+```bash
+cd christmas-tree-3d
+git init
+git add .
+git commit -m "圣诞树"
+git branch -M main
+git remote add origin https://github.com/<你的用户名>/christmas-tree.git
+git push -u origin main
+```
+
+如果 `git push` 提示登录，用 GitHub 用户名 + Personal Access Token（在 GitHub → Settings → Developer settings → Personal access tokens 生成），或者直接用 GitHub Desktop 上传整个文件夹。
+
+> 也可以在 GitHub 网页上 Add file → Upload files，把 `christmas-tree-3d` 文件夹里的**所有文件和子文件夹**拖进去（要保持目录结构），再 Commit changes。
+
+### 3. 打开 Pages
+
+仓库页面 → **Settings** → 左侧 **Pages** → Build and deployment：
+- Source 选 **Deploy from a branch**
+- Branch 选 **main**，目录选 **/ (root)** → **Save**
+
+等 1～2 分钟，页面上方会出现网址：
+
+```
+https://<你的用户名>.github.io/christmas-tree/
+```
+
+### 4. 在 iPad 上使用
+
+1. 用 Safari 打开上面的网址
+2. 点底部 **「✋ 开启手势」** → 允许摄像头
+3. 把 iPad 支起来、手放在取景框里即可；如果摄像头权限被拒，到 `设置 → Safari 浏览器 → 摄像头` 里改成「询问」或「允许」
+4. 点 **「＋ 上传照片/视频」** 选照片或视频，会自动挂到树上。照片保存在这台设备上（刷新后仍然存在）；视频只保留在本次打开期间，刷新后消失。点一下视频封面放大，再点「▶ 播放视频」即可带声音播放。
+
+> 提示：首屏只加载页面和 Three.js（不到 1MB）；点「开启手势」后才会加载 MediaPipe 的 wasm 和手部模型（约 16.5MB），之后浏览器会缓存。
+
+## 给朋友用的专属相册
+
+仓库里预置了三个朋友相册目录，每个目录对应一个专属链接：
+
+| 目录 | 专属链接 |
+|------|----------|
+| `assets/friends/friend1/` | `https://hangg02323-yy.github.io/christmas-tree-3d/?album=friend1` |
+| `assets/friends/friend2/` | `https://hangg02323-yy.github.io/christmas-tree-3d/?album=friend2` |
+| `assets/friends/friend3/` | `https://hangg02323-yy.github.io/christmas-tree-3d/?album=friend3` |
+
+- 把朋友的照片按 `1.jpg`、`2.jpg`… 命名放进对应目录即可（支持 jpg / jpeg / png / webp，最多 10 张）；页面会按 `?album=目录名` 自动探测加载。
+- 不带 `album` 参数时是默认相册：照片放在 `assets/jiayu/`（按 `1.jpg`、`2.jpg`… 命名），没有照片时显示占位图。
+- 每个相册的主题、页面上传的照片等本地存储互相隔离；目录为空时显示 `assets/friends/placeholder.svg` 占位图。
+- 想改目录名：目录改名 + 链接里的 `?album=` 改成新名字即可；想加朋友：复制任意一个 friend 目录并改链接参数。
+
+## 本地预览
+
+```bash
+cd christmas-tree-3d
+python3 -m http.server 8000
+```
+
+电脑浏览器打开 <http://localhost:8000>（`localhost` 属于安全环境，摄像头可用）。
+平板上不能通过 `http://192.168.x.x:8000` 调用摄像头，平板请用上面的 GitHub Pages 地址。
+
+## 常见问题
+
+**iPad 上点了开启手势没反应 / 提示权限被拒？**
+确认地址是 `https://...` 开头；到 iPad 的 `设置 → Safari 浏览器 → 摄像头` 改成「询问」或「允许」，刷新页面再试。仍然不行时，触摸操作（拖动旋转、点击照片、点面板按钮）照常可用。
+
+**卡顿？**
+页面会自动按触屏设备降低粒子数（1.3 万）和渲染分辨率（DPR 上限 1.5）。如果仍然卡，可以关掉其他 App，或把 `js/tree-scene.js` 里 `lowPower ? 13000 : 26000` 的数字再调小。
+
+**想改文案 / 日期 / 照片默认图？**
+- 固定祝福语：`js/main.js` 里的 `WISH_TEXT`
+- 标题与副标题、玩法文字：`index.html`
+- 默认占位插画：`js/main.js` 的 `makePlaceholder()`
+- 主题配色：`js/tree-scene.js` 顶部的 `THEMES`（emerald / rose / ice），在 `js/main.js` 的 `THEME_ORDER` 里增删即可
+- 粒子形状：`js/tree-scene.js` 的 `_buildParticles()` 与着色器
