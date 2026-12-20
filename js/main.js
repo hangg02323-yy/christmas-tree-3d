@@ -324,7 +324,8 @@ function makePlaceholder(index) {
 /* 照片加载 / 上传                                                     */
 /* ------------------------------------------------------------------ */
 const STORAGE_KEY = 'ct3d.photos.v1' + KEY_SUFFIX;
-const MAX_PHOTOS = 20;
+const MAX_PHOTOS = 30;
+const ALBUM_LOOP_TO = 22;
 const CAPTIONS = [
   'Winter lights',
   'Warm wishes',
@@ -385,7 +386,15 @@ async function loadAlbumItems(base, max) {
 }
 
 async function makeDefaultItems() {
-  if (ALBUM_NAME) return loadAlbumItems(`${FRIEND_ALBUM_BASE}${ALBUM_NAME}`, MAX_PHOTOS);
+  if (ALBUM_NAME) {
+    const items = await loadAlbumItems(`${FRIEND_ALBUM_BASE}${ALBUM_NAME}`, MAX_PHOTOS);
+    const isEmpty = items.length === 1 && items[0].src === `${FRIEND_ALBUM_BASE}placeholder.svg`;
+    // 仓库里照片不足 22 张时循环重复补足
+    if (!isEmpty && items.length < ALBUM_LOOP_TO) {
+      return Array.from({ length: ALBUM_LOOP_TO }, (_, i) => items[i % items.length]);
+    }
+    return items;
+  }
   return loadAlbumItems('./assets/jiayu', 8);
 }
 
