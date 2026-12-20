@@ -324,7 +324,7 @@ function makePlaceholder(index) {
 /* 照片加载 / 上传                                                     */
 /* ------------------------------------------------------------------ */
 const STORAGE_KEY = 'ct3d.photos.v1' + KEY_SUFFIX;
-const MAX_PHOTOS = 10;
+const MAX_PHOTOS = 20;
 const CAPTIONS = [
   'Winter lights',
   'Warm wishes',
